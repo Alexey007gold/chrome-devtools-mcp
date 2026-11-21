@@ -116,6 +116,7 @@ ts_library("tests") {
     "utils/files.test.ts",
     "utils/id.test.ts",
     "utils/keyboard.test.ts",
+    "utils/lazyTabAttach.test.ts",
     "utils/logger.test.ts",
     "utils/network.test.ts",
     "utils/pagination.test.ts",

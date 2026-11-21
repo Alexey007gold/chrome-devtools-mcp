@@ -8,7 +8,7 @@ import assert from 'node:assert';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {describe, it} from 'node:test';
+import {afterEach, beforeEach, describe, it} from 'node:test';
 import {pathToFileURL} from 'node:url';
 
 import sinon from 'sinon';
@@ -896,6 +896,60 @@ describe('McpContext', () => {
       await Promise.all([first, second]);
       sinon.assert.calledThrice(init);
       context.dispose();
+    });
+
+    describe('auto-selected page initialization', () => {
+      const ENV_KEY = 'CHROME_DEVTOOLS_MCP_LAZY_TAB_ATTACH';
+      let saved: string | undefined;
+
+      beforeEach(() => {
+        saved = process.env[ENV_KEY];
+      });
+
+      afterEach(() => {
+        if (saved === undefined) {
+          delete process.env[ENV_KEY];
+        } else {
+          process.env[ENV_KEY] = saved;
+        }
+      });
+
+      async function connectWithAutoConnect() {
+        const browser = createBrowser();
+        browser.targets.returns([createMockPuppeteerTarget()]);
+        const init = sinon.stub(McpPage.prototype, 'init').resolves();
+        const taskRunner = new TaskRunner();
+        const context = McpContext.create(
+          undefined,
+          {
+            config: createMockServerConfig({
+              performanceCrux: false,
+              autoConnect: true,
+            }),
+            heapSnapshotManager: new HeapSnapshotManager(taskRunner),
+            taskRunner,
+            getBrowser: async () => browser,
+          },
+          Locator,
+        );
+        await context.ensureBrowser();
+        return {context, init};
+      }
+
+      it('initializes the auto-selected page when lazy tab attach is disabled', async () => {
+        delete process.env[ENV_KEY];
+        const {context, init} = await connectWithAutoConnect();
+        sinon.assert.calledOnceWithExactly(init, {emulateFocus: false});
+        context.dispose();
+      });
+
+      it('does not initialize the auto-selected page when lazy tab attach is enabled', async () => {
+        process.env[ENV_KEY] = '1';
+        const {context, init} = await connectWithAutoConnect();
+        assert.ok(context.getSelectedMcpPage());
+        sinon.assert.notCalled(init);
+        context.dispose();
+      });
     });
 
     it('returns one page task queue per page id', async () => {

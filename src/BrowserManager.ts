@@ -22,6 +22,7 @@ import {
   puppeteerLogger,
   redactConnectOptionsForLogging,
 } from './utils/logger.js';
+import {isLazyTabAttachEnabled} from './utils/lazyTabAttach.js';
 import {isAllowedUrl} from './utils/url.js';
 
 export interface BrowserManagerOptions {
@@ -389,6 +390,7 @@ export class BrowserManager {
       targetFilter: BrowserManager.makeTargetFilter(enableExtensions),
       defaultViewport: null,
       handleDevToolsAsPage: true,
+      lazyTabAttach: isLazyTabAttachEnabled(this.#config),
       blocklist,
       allowlist,
       logger: puppeteerLogger,

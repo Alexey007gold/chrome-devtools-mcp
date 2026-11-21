@@ -267,6 +267,7 @@ ts_library("mcp_lib") {
     "utils/files.ts",
     "utils/id.ts",
     "utils/keyboard.ts",
+    "utils/lazyTabAttach.ts",
     "utils/logger.ts",
     "utils/network.ts",
     "utils/pagination.ts",

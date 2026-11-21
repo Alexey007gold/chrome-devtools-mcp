@@ -62,6 +62,7 @@ import {
   getTempFilePath,
   resolveCanonicalPath,
 } from './utils/files.js';
+import {isLazyTabAttachEnabled} from './utils/lazyTabAttach.js';
 import {escapeForLog, redactUrlForLogging} from './utils/logger.js';
 import {
   fetchWithValidatedRedirects,
@@ -970,7 +971,11 @@ export class McpContext implements Context, BrowserlessContext {
       }
     }
 
-    if (this.#selectedPage && !this.#selectedPage.isClosed()) {
+    if (
+      this.#selectedPage &&
+      !this.#selectedPage.isClosed() &&
+      !isLazyTabAttachEnabled(this.#config)
+    ) {
       // Automatic page snapshots must preserve real focus on untouched tabs.
       await this.#selectedPage.init({emulateFocus: false});
     }
@@ -1117,8 +1122,9 @@ export class McpContext implements Context, BrowserlessContext {
     if (!extension) {
       throw new Error(`Extension with ID ${id} not found.`);
     }
-    const page = this.getSelectedMcpPage().pptrPage;
-    await extension.triggerAction(page);
+    const mcpPage = this.getSelectedMcpPage();
+    await mcpPage.init({emulateFocus: true});
+    await extension.triggerAction(mcpPage.pptrPage);
   }
 
   listExtensions(): Promise<Map<string, Extension>> {
