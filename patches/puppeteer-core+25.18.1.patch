@@ -1,0 +1,350 @@
+diff --git a/node_modules/puppeteer-core/lib/puppeteer/cdp/Browser.js b/node_modules/puppeteer-core/lib/puppeteer/cdp/Browser.js
+index a091eb9..df55c91 100644
+--- a/node_modules/puppeteer-core/lib/puppeteer/cdp/Browser.js
++++ b/node_modules/puppeteer-core/lib/puppeteer/cdp/Browser.js
+@@ -24,8 +24,8 @@ function isDevToolsPageTarget(url) {
+  */
+ export class CdpBrowser extends BrowserBase {
+     protocol = 'cdp';
+-    static async _create(connection, contextIds, acceptInsecureCerts, defaultViewport = undefined, downloadBehavior = undefined, process = undefined, closeCallback = undefined, targetFilterCallback = undefined, isPageTargetCallback = undefined, waitForInitiallyDiscoveredTargets = true, networkEnabled = true, issuesEnabled = true, handleDevToolsAsPage = false, blocklist = undefined, allowlist = undefined, logger) {
+-        const browser = new CdpBrowser(connection, contextIds, defaultViewport, process, closeCallback, targetFilterCallback, isPageTargetCallback, waitForInitiallyDiscoveredTargets, networkEnabled, issuesEnabled, handleDevToolsAsPage, blocklist, allowlist, logger);
++    static async _create(connection, contextIds, acceptInsecureCerts, defaultViewport = undefined, downloadBehavior = undefined, process = undefined, closeCallback = undefined, targetFilterCallback = undefined, isPageTargetCallback = undefined, waitForInitiallyDiscoveredTargets = true, networkEnabled = true, issuesEnabled = true, handleDevToolsAsPage = false, blocklist = undefined, allowlist = undefined, logger, lazyTabAttach = false) {
++        const browser = new CdpBrowser(connection, contextIds, defaultViewport, process, closeCallback, targetFilterCallback, isPageTargetCallback, waitForInitiallyDiscoveredTargets, networkEnabled, issuesEnabled, handleDevToolsAsPage, blocklist, allowlist, logger, lazyTabAttach);
+         if (acceptInsecureCerts) {
+             await connection.send('Security.setIgnoreCertificateErrors', {
+                 ignore: true,
+@@ -50,7 +50,7 @@ export class CdpBrowser extends BrowserBase {
+     #version;
+     #hasNetworkRestrictions = false;
+     #subscriptions = new DisposableStack();
+-    constructor(connection, contextIds, defaultViewport = undefined, process = undefined, closeCallback = undefined, targetFilterCallback = undefined, isPageTargetCallback = undefined, waitForInitiallyDiscoveredTargets = true, networkEnabled = true, issuesEnabled = true, handleDevToolsAsPage = false, blocklist = undefined, allowlist = undefined, logger) {
++    constructor(connection, contextIds, defaultViewport = undefined, process = undefined, closeCallback = undefined, targetFilterCallback = undefined, isPageTargetCallback = undefined, waitForInitiallyDiscoveredTargets = true, networkEnabled = true, issuesEnabled = true, handleDevToolsAsPage = false, blocklist = undefined, allowlist = undefined, logger, lazyTabAttach = false) {
+         super(logger);
+         this.#networkEnabled = networkEnabled;
+         this.#issuesEnabled = issuesEnabled;
+@@ -69,7 +69,7 @@ export class CdpBrowser extends BrowserBase {
+             (allowlist && allowlist.length > 0));
+         connection.rejectEmulateNetworkConditionsCalls =
+             this.#hasNetworkRestrictions;
+-        this.#targetManager = new TargetManager(connection, this.#createTarget, this.#targetFilterCallback, waitForInitiallyDiscoveredTargets, blocklist, allowlist, logger);
++        this.#targetManager = new TargetManager(connection, this.#createTarget, this.#targetFilterCallback, waitForInitiallyDiscoveredTargets, blocklist, allowlist, logger, lazyTabAttach);
+         this.#defaultContext = new CdpBrowserContext(this.#connection, this, undefined, logger);
+         for (const contextId of contextIds) {
+             this.#contexts.set(contextId, new CdpBrowserContext(this.#connection, this, contextId, logger));
+diff --git a/node_modules/puppeteer-core/lib/puppeteer/cdp/BrowserConnector.js b/node_modules/puppeteer-core/lib/puppeteer/cdp/BrowserConnector.js
+index f26953d..44a5552 100644
+--- a/node_modules/puppeteer-core/lib/puppeteer/cdp/BrowserConnector.js
++++ b/node_modules/puppeteer-core/lib/puppeteer/cdp/BrowserConnector.js
+@@ -15,7 +15,7 @@ import { Connection } from './Connection.js';
+  * @internal
+  */
+ export async function _connectToCdpBrowser(connectionTransport, url, options, logger) {
+-    const { acceptInsecureCerts = false, networkEnabled = true, issuesEnabled = true, defaultViewport = DEFAULT_VIEWPORT, downloadBehavior, targetFilter, _isPageTarget: isPageTarget, slowMo = 0, protocolTimeout, handleDevToolsAsPage, idGenerator = createIncrementalIdGenerator(), blocklist, allowlist, } = options;
++    const { acceptInsecureCerts = false, networkEnabled = true, issuesEnabled = true, defaultViewport = DEFAULT_VIEWPORT, downloadBehavior, targetFilter, _isPageTarget: isPageTarget, slowMo = 0, protocolTimeout, handleDevToolsAsPage, idGenerator = createIncrementalIdGenerator(), blocklist, allowlist, lazyTabAttach = false, } = options;
+     const log = options.logger ?? logger;
+     const connection = new Connection(url, connectionTransport, slowMo, protocolTimeout, 
+     /* rawErrors */ false, idGenerator, log);
+@@ -24,7 +24,7 @@ export async function _connectToCdpBrowser(connectionTransport, url, options, lo
+         return connection.send('Browser.close').catch(error => {
+             log?.(DEBUG_PREFIXES.error)?.(error);
+         });
+-    }, targetFilter, isPageTarget, undefined, networkEnabled, issuesEnabled, handleDevToolsAsPage, blocklist, allowlist, log);
++    }, targetFilter, isPageTarget, undefined, networkEnabled, issuesEnabled, handleDevToolsAsPage, blocklist, allowlist, log, lazyTabAttach);
+     return browser;
+ }
+ //# sourceMappingURL=BrowserConnector.js.map
+\ No newline at end of file
+diff --git a/node_modules/puppeteer-core/lib/puppeteer/cdp/Target.js b/node_modules/puppeteer-core/lib/puppeteer/cdp/Target.js
+index fbc6bc0..b38b894 100644
+--- a/node_modules/puppeteer-core/lib/puppeteer/cdp/Target.js
++++ b/node_modules/puppeteer-core/lib/puppeteer/cdp/Target.js
+@@ -52,6 +52,16 @@ export class CdpTarget extends Target {
+             this.#session.setTarget(this);
+         }
+     }
++    _acquireSession() {
++        const session = this._session();
++        if (session) {
++            return Promise.resolve(session);
++        }
++        if (this.#targetManager?._isLazyTarget(this._targetId)) {
++            return this.#targetManager._attachLazyTarget(this._targetId);
++        }
++        return this._sessionFactory()(/* isAutoAttachEmulated=*/ false);
++    }
+     async asPage() {
+         if (this.pagePromise) {
+             const page = await this.pagePromise;
+@@ -60,12 +70,12 @@ export class CdpTarget extends Target {
+             }
+         }
+         if (!this._asPagePromise) {
+-            const session = this._session();
+-            this._asPagePromise = (session
+-                ? Promise.resolve(session)
+-                : this._sessionFactory()(/* isAutoAttachEmulated=*/ false)).then(client => {
++            this._asPagePromise = this._acquireSession().then(client => {
+                 return CdpPage._create(client, this, null, this.#logger);
+             });
++            this._asPagePromise.catch(() => {
++                this._asPagePromise = undefined;
++            });
+         }
+         return (await this._asPagePromise) ?? null;
+     }
+@@ -213,12 +223,15 @@ export class PageTarget extends CdpTarget {
+     }
+     async page() {
+         if (!this.pagePromise) {
+-            const session = this._session();
+-            this.pagePromise = (session
+-                ? Promise.resolve(session)
+-                : this._sessionFactory()(/* isAutoAttachEmulated=*/ false)).then(client => {
++            const pagePromise = this._acquireSession().then(client => {
+                 return CdpPage._create(client, this, this.#defaultViewport ?? null, this.logger);
+             });
++            this.pagePromise = pagePromise;
++            pagePromise.catch(() => {
++                if (this.pagePromise === pagePromise) {
++                    this.pagePromise = undefined;
++                }
++            });
+         }
+         return (await this.pagePromise) ?? null;
+     }
+diff --git a/node_modules/puppeteer-core/lib/puppeteer/cdp/TargetManager.js b/node_modules/puppeteer-core/lib/puppeteer/cdp/TargetManager.js
+index 8326743..c1bccdc 100644
+--- a/node_modules/puppeteer-core/lib/puppeteer/cdp/TargetManager.js
++++ b/node_modules/puppeteer-core/lib/puppeteer/cdp/TargetManager.js
+@@ -83,7 +83,13 @@ export class TargetManager extends EventEmitter {
+      */
+     #networkConditionsSessions = new Map();
+     #logger;
+-    constructor(connection, targetFactory, targetFilterCallback, waitForInitiallyDiscoveredTargets = true, blocklist, allowlist, logger) {
++    #lazyTabAttach = false;
++    #lazyDiscoveryDone = false;
++    #lazyTargets = new Map();
++    #lazyAttachPromises = new Map();
++    #pendingLazySessions = new Map();
++    #tabChildWaiters = new Map();
++    constructor(connection, targetFactory, targetFilterCallback, waitForInitiallyDiscoveredTargets = true, blocklist, allowlist, logger, lazyTabAttach = false) {
+         super(undefined, logger);
+         if (blocklist?.length && allowlist?.length) {
+             throw new Error('Cannot specify both blockList and allowList');
+@@ -93,6 +99,7 @@ export class TargetManager extends EventEmitter {
+         this.#targetFactory = targetFactory;
+         this.#waitForInitiallyDiscoveredTargets = waitForInitiallyDiscoveredTargets;
+         this.#logger = logger;
++        this.#lazyTabAttach = lazyTabAttach;
+         this.#blocklist = this.#mapPatterns(blocklist);
+         this.#allowlist = this.#mapPatterns(allowlist);
+         const connectionEmitter = this.#subscriptions.use(new EventEmitter(this.#connection));
+@@ -107,6 +114,14 @@ export class TargetManager extends EventEmitter {
+             discover: true,
+             filter: this.#discoveryFilter,
+         });
++        if (this.#lazyTabAttach) {
++            this.#lazyDiscoveryDone = true;
++            for (const targetInfo of this.#discoveredTargetsByTargetId.values()) {
++                if (targetInfo.type === 'page') {
++                    this.#createLazyTarget(targetInfo);
++                }
++            }
++        }
+         await this.#connection.send('Target.setAutoAttach', {
+             waitForDebuggerOnStart: true,
+             flatten: true,
+@@ -116,6 +131,7 @@ export class TargetManager extends EventEmitter {
+                     type: 'page',
+                     exclude: true,
+                 },
++                ...(this.#lazyTabAttach ? [{ type: 'tab', exclude: true }] : []),
+                 ...this.#discoveryFilter,
+             ],
+         });
+@@ -123,6 +139,85 @@ export class TargetManager extends EventEmitter {
+         this.#finishInitializationIfReady();
+         await this.#initializeDeferred.valueOrThrow();
+     }
++    #createLazyTarget(targetInfo) {
++        if (this.#attachedTargetsByTargetId.has(targetInfo.targetId)) {
++            return;
++        }
++        const target = this.#targetFactory(targetInfo, undefined);
++        if (this.#targetFilterCallback && !this.#targetFilterCallback(target)) {
++            this.#ignoredTargets.add(targetInfo.targetId);
++            return;
++        }
++        this.#lazyTargets.set(targetInfo.targetId, target);
++        target._initialize();
++        this.#attachedTargetsByTargetId.set(targetInfo.targetId, target);
++        this.emit("targetAvailable" /* TargetManagerEvent.TargetAvailable */, target);
++    }
++    _isLazyTarget(targetId) {
++        return this.#lazyTargets.has(targetId);
++    }
++    _attachLazyTarget(targetId) {
++        let promise = this.#lazyAttachPromises.get(targetId);
++        if (!promise) {
++            promise = this.#doAttachLazyTarget(targetId).finally(() => {
++                this.#lazyAttachPromises.delete(targetId);
++            });
++            this.#lazyAttachPromises.set(targetId, promise);
++        }
++        return promise;
++    }
++    #lazyTabCandidates(pageInfo) {
++        const tabs = [...this.#discoveredTargetsByTargetId.values()].filter(info => {
++            return (info.type === 'tab' &&
++                !this.#attachedTargetsByTargetId.has(info.targetId) &&
++                info.browserContextId === pageInfo.browserContextId);
++        });
++        const exact = tabs.filter(info => {
++            return info.url === pageInfo.url && info.title === pageInfo.title;
++        });
++        const sameUrl = tabs.filter(info => {
++            return info.url === pageInfo.url && !exact.includes(info);
++        });
++        return [...exact, ...sameUrl];
++    }
++    async #doAttachLazyTarget(targetId) {
++        const target = this.#lazyTargets.get(targetId);
++        if (!target) {
++            throw new Error(`Target ${targetId} is not lazily attached`);
++        }
++        const pageInfo = this.#discoveredTargetsByTargetId.get(targetId) ?? target._getTargetInfo();
++        const sessionDeferred = Deferred.create({
++            message: `Timed out attaching to the tab of page target ${targetId}`,
++            timeout: 30000,
++        });
++        this.#pendingLazySessions.set(targetId, sessionDeferred);
++        try {
++            for (const tabInfo of this.#lazyTabCandidates(pageInfo)) {
++                const childDeferred = Deferred.create({
++                    message: `Timed out waiting for the page of tab ${tabInfo.targetId}`,
++                    timeout: 10000,
++                });
++                this.#tabChildWaiters.set(tabInfo.targetId, childDeferred);
++                try {
++                    await this.#connection._createSession(tabInfo, true);
++                    await childDeferred.valueOrThrow();
++                }
++                catch (error) {
++                    this.#logger?.(DEBUG_PREFIXES.error)?.(error);
++                }
++                finally {
++                    this.#tabChildWaiters.delete(tabInfo.targetId);
++                }
++                if (sessionDeferred.resolved()) {
++                    return await sessionDeferred.valueOrThrow();
++                }
++            }
++            throw new Error(`No tab found for page target ${targetId} (${pageInfo.url})`);
++        }
++        finally {
++            this.#pendingLazySessions.delete(targetId);
++        }
++    }
+     addToIgnoreTarget(targetId) {
+         this.#ignoredTargets.add(targetId);
+     }
+@@ -197,6 +292,14 @@ export class TargetManager extends EventEmitter {
+     #onTargetCreated = async (event) => {
+         this.#discoveredTargetsByTargetId.set(event.targetInfo.targetId, event.targetInfo);
+         this.emit("targetDiscovered" /* TargetManagerEvent.TargetDiscovered */, event.targetInfo);
++        if (this.#lazyTabAttach &&
++            this.#lazyDiscoveryDone &&
++            event.targetInfo.type === 'tab' &&
++            !event.targetInfo.attached) {
++            this.#connection._createSession(event.targetInfo, true).catch(error => {
++                this.#logger?.(DEBUG_PREFIXES.error)?.(error);
++            });
++        }
+         // The connection is already attached to the browser target implicitly,
+         // therefore, no new CDPSession is created and we have special handling
+         // here.
+@@ -213,6 +316,14 @@ export class TargetManager extends EventEmitter {
+         const targetInfo = this.#discoveredTargetsByTargetId.get(event.targetId);
+         this.#discoveredTargetsByTargetId.delete(event.targetId);
+         this.#finishInitializationIfReady(event.targetId);
++        const lazyTarget = this.#lazyTargets.get(event.targetId);
++        if (lazyTarget) {
++            this.#lazyTargets.delete(event.targetId);
++            this.#attachedTargetsByTargetId.delete(event.targetId);
++            this.#pendingLazySessions.get(event.targetId)?.reject(new Error(`Target ${event.targetId} was closed`));
++            this.emit("targetGone" /* TargetManagerEvent.TargetGone */, lazyTarget);
++            return;
++        }
+         if (targetInfo?.type === 'service_worker') {
+             // Special case for service workers: report TargetGone event when
+             // the worker is destroyed.
+@@ -225,6 +336,19 @@ export class TargetManager extends EventEmitter {
+     };
+     #onTargetInfoChanged = (event) => {
+         this.#discoveredTargetsByTargetId.set(event.targetInfo.targetId, event.targetInfo);
++        const lazyTarget = this.#lazyTargets.get(event.targetInfo.targetId);
++        if (lazyTarget && !lazyTarget._session()) {
++            const previousURL = lazyTarget.url();
++            lazyTarget._targetInfoChanged(event.targetInfo);
++            if (previousURL !== lazyTarget.url()) {
++                this.emit("targetChanged" /* TargetManagerEvent.TargetChanged */, {
++                    target: lazyTarget,
++                    wasInitialized: true,
++                    previousURL,
++                });
++            }
++            return;
++        }
+         if (this.#ignoredTargets.has(event.targetInfo.targetId) ||
+             !event.targetInfo.attached) {
+             return;
+@@ -341,7 +465,14 @@ export class TargetManager extends EventEmitter {
+         }
+         this.#setupAttachmentListeners(session);
+         if (isExistingTarget) {
+-            session.setTarget(target);
++            if (this.#lazyTargets.has(targetInfo.targetId) && !target._session()) {
++                target._setSession(session);
++                this.#lazyTargets.delete(targetInfo.targetId);
++                this.#pendingLazySessions.get(targetInfo.targetId)?.resolve(session);
++            }
++            else {
++                session.setTarget(target);
++            }
+             this.#attachedTargetsBySessionId.set(session.id(), target);
+         }
+         else {
+@@ -350,6 +481,9 @@ export class TargetManager extends EventEmitter {
+             this.#attachedTargetsBySessionId.set(session.id(), target);
+         }
+         parentTarget?._addChildTarget(target);
++        if (parentTarget?.type() === 'tab') {
++            this.#tabChildWaiters.get(parentTarget._targetId)?.resolve(targetInfo.targetId);
++        }
+         parentSession.emit(CDPSessionEvent.Ready, session);
+         if (!isExistingTarget) {
+             this.emit("targetAvailable" /* TargetManagerEvent.TargetAvailable */, target);
+diff --git a/node_modules/puppeteer-core/lib/puppeteer/common/ConnectOptions.d.ts b/node_modules/puppeteer-core/lib/puppeteer/common/ConnectOptions.d.ts
+index 7f617d5..8adc0b6 100644
+--- a/node_modules/puppeteer-core/lib/puppeteer/common/ConnectOptions.d.ts
++++ b/node_modules/puppeteer-core/lib/puppeteer/common/ConnectOptions.d.ts
+@@ -145,6 +145,7 @@ export interface ConnectOptions {
+      * @defaultValue 'false'
+      */
+     handleDevToolsAsPage?: boolean;
++    lazyTabAttach?: boolean;
+     /**
+      * @defaultValue Determined at run time:
+      *
+diff --git a/node_modules/puppeteer-core/lib/types.d.ts b/node_modules/puppeteer-core/lib/types.d.ts
+index 8ef1077..f65fa63 100644
+--- a/node_modules/puppeteer-core/lib/types.d.ts
++++ b/node_modules/puppeteer-core/lib/types.d.ts
+@@ -1661,6 +1661,7 @@ export declare interface ConnectOptions {
+    * @defaultValue 'false'
+    */
+   handleDevToolsAsPage?: boolean;
++  lazyTabAttach?: boolean;
+   /**
+    * @defaultValue Determined at run time:
+    *
